@@ -1,0 +1,50 @@
+name: Portfolio responsive check
+on:
+  push:
+    branches: [portfolio-responsive-check]
+permissions:
+  contents: read
+jobs:
+  browse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check portfolio at phone, tablet and desktop widths
+        run: |
+          npm install --prefix "$RUNNER_TEMP/portfolio-qa" puppeteer-core@24
+          python3 -m http.server 8763 --bind 127.0.0.1 >/tmp/portfolio-http.log 2>&1 &
+          NODE_PATH="$RUNNER_TEMP/portfolio-qa/node_modules" node <<'JS'
+          const puppeteer = require('puppeteer-core');
+          (async () => {
+            const browser = await puppeteer.launch({executablePath:'/usr/bin/google-chrome',args:['--no-sandbox']});
+            for (const width of [375, 768, 1440]) {
+              const page = await browser.newPage();
+              await page.setViewport({width, height:900});
+              const errors = [];
+              page.on('pageerror', e => errors.push(e.message));
+              page.on('response', r => { if(r.status()>=400 && !r.url().endsWith('/favicon.ico')) errors.push(r.url()); });
+              await page.goto('http://127.0.0.1:8763/');
+              const urls = await page.$$eval('.card', links => links.map(a => a.href));
+              if(urls.length!==3) throw Error('Case index incomplete');
+              for(const url of [page.url(),...urls]){
+                await page.goto(url);
+                await page.evaluate(async () => {
+                  await Promise.all(Array.from(document.images, img => {img.loading='eager';return img.decode();}));
+                  if(document.documentElement.scrollWidth>innerWidth)throw Error('Horizontal overflow');
+                  for(const video of document.querySelectorAll('video')){
+                    video.muted=true; await video.play(); video.pause();
+                    if(!video.videoWidth)throw Error('Video dimensions missing');
+                  }
+                });
+              }
+              await page.click('nav a');
+              await page.waitForSelector('#cases');
+              const pdf = await page.$eval('a[download]', a => fetch(a.href).then(r=>r.text()).then(s=>s.startsWith('%PDF')));
+              if(!pdf || errors.length)throw Error('Resource error '+errors.join(' '));
+              console.log(width+'px passed: four pages, pictures, video playback, navigation and resume.');
+              await page.close();
+            }
+            await browser.close();
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS
